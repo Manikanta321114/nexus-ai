@@ -71,6 +71,7 @@ export function SettingsPage({
   const [savingKey, setSavingKey] = useState(false);
   const [formBanner, setFormBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
+  const [confirmDeleteKeyId, setConfirmDeleteKeyId] = useState<string | null>(null);
   const [replaceKeyId, setReplaceKeyId] = useState<string | null>(null);
   const [replaceValue, setReplaceValue] = useState("");
 
@@ -85,6 +86,11 @@ export function SettingsPage({
       setKeys(kRes.keys);
       setUsage(uRes);
       setStorage(sRes);
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to load key manager telemetry.",
+      });
     } finally {
       setLoading(false);
     }
@@ -182,6 +188,11 @@ export function SettingsPage({
       });
       await loadAll();
       await onKeysChanged();
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Key validation failed.",
+      });
     } finally {
       setBusyKeyId(null);
     }
@@ -193,6 +204,11 @@ export function SettingsPage({
       await api.updateKey(k.id, { is_enabled: !k.is_enabled });
       await loadAll();
       await onKeysChanged();
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to update key state.",
+      });
     } finally {
       setBusyKeyId(null);
     }
@@ -204,6 +220,11 @@ export function SettingsPage({
       await api.updateKey(k.id, { priority: Math.max(1, k.priority + delta) });
       await loadAll();
       await onKeysChanged();
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to update key priority.",
+      });
     } finally {
       setBusyKeyId(null);
     }
@@ -213,9 +234,15 @@ export function SettingsPage({
     setBusyKeyId(k.id);
     try {
       const res = await api.deleteKey(k.id);
+      setConfirmDeleteKeyId(null);
       setFormBanner({ ok: true, text: res.revocation_guidance });
       await loadAll();
       await onKeysChanged();
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to delete key.",
+      });
     } finally {
       setBusyKeyId(null);
     }
@@ -228,16 +255,29 @@ export function SettingsPage({
       await api.updateKey(keyId, { api_key: replaceValue.trim(), validate_now: true });
       setReplaceKeyId(null);
       setReplaceValue("");
+      setFormBanner({ ok: true, text: "Key secret updated and validated." });
       await loadAll();
       await onKeysChanged();
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to replace key.",
+      });
     } finally {
       setBusyKeyId(null);
     }
   };
 
   const handlePreferenceUpdate = async (patch: Partial<UserSettings>) => {
-    const res = await api.updateSettings(patch);
-    onSettingsUpdated(res.settings);
+    try {
+      const res = await api.updateSettings(patch);
+      onSettingsUpdated(res.settings);
+    } catch (err) {
+      setFormBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to save preference.",
+      });
+    }
   };
 
   const chatModels = models.filter((m) => m.supports_text_chat);
@@ -516,15 +556,36 @@ export function SettingsPage({
                             >
                               Replace
                             </button>
-                            <button
-                              type="button"
-                              disabled={busyKeyId === k.id}
-                              onClick={() => handleDeleteKey(k)}
-                              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/20"
-                              title="Delete key"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {confirmDeleteKeyId === k.id ? (
+                              <span className="inline-flex items-center gap-1 ml-1">
+                                <button
+                                  type="button"
+                                  disabled={busyKeyId === k.id}
+                                  onClick={() => handleDeleteKey(k)}
+                                  className="px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-medium"
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKeyId(null)}
+                                  className="px-2 py-1 rounded border border-slate-600 text-[10px]"
+                                >
+                                  Cancel
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyKeyId === k.id}
+                                onClick={() => setConfirmDeleteKeyId(k.id)}
+                                className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/20"
+                                title="Delete key"
+                                aria-label={`Delete ${k.label}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
 

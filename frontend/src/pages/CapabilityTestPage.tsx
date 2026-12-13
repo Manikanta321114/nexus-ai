@@ -16,6 +16,7 @@ export function CapabilityTestPage({ providers, models, onImageCreated }: Capabi
   const [prompt, setPrompt] = useState("A glowing crystal prism resting on dark volcanic stone, studio lighting");
   const [uploads, setUploads] = useState<GalleryItem[]>([]);
   const [sourceUploadId, setSourceUploadId] = useState("");
+  const [uploadConsentChecked, setUploadConsentChecked] = useState(false);
   const [confirmPaid, setConfirmPaid] = useState(false);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
@@ -49,6 +50,11 @@ export function CapabilityTestPage({ providers, models, onImageCreated }: Capabi
   const handleUploadTestPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!uploadConsentChecked) {
+      setErrorText("Confirm photo consent before uploading a reference test photo.");
+      e.target.value = "";
+      return;
+    }
     try {
       const res = await api.uploadImage(file, true);
       setUploads((prev) => [res.image, ...prev]);
@@ -178,6 +184,15 @@ export function CapabilityTestPage({ providers, models, onImageCreated }: Capabi
                   <input type="file" accept=".png,.jpg,.jpeg,.webp" onChange={handleUploadTestPhoto} className="hidden" />
                 </label>
               </div>
+              <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uploadConsentChecked}
+                  onChange={(e) => setUploadConsentChecked(e.target.checked)}
+                  className="rounded"
+                />
+                <span>Confirm permission to upload and process this photo (EXIF stripped automatically).</span>
+              </label>
               {uploads.length > 0 ? (
                 <select
                   value={sourceUploadId}

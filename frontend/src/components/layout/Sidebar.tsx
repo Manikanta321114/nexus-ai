@@ -54,6 +54,7 @@ export function Sidebar({
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = conversations.filter((c) =>
     c.title.toLowerCase().includes(search.toLowerCase())
@@ -189,25 +190,22 @@ export function Sidebar({
               return (
                 <div
                   key={conv.id}
-                  className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs cursor-pointer transition-colors ${
+                  className={`group flex items-center gap-1 rounded-xl px-2 py-1.5 text-xs transition-colors ${
                     isSelected
                       ? "bg-violet-600/15 text-blue-600 dark:text-cyan-300 border border-violet-500/30"
                       : "text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/50"
                   }`}
-                  onClick={() => {
-                    if (editingId === conv.id) return;
-                    onSelectConversation(conv.id);
-                    onSelectTab("chat");
-                    onCloseMobile();
-                  }}
                 >
                   {editingId === conv.id ? (
-                    <div className="flex items-center gap-1 flex-1" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center gap-1 flex-1">
                       <input
                         type="text"
                         value={editTitle}
                         onChange={(e) => setEditTitle(e.target.value)}
-                        onKeyDown={(e) => e.key === "Enter" && handleSaveRename(conv.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleSaveRename(conv.id);
+                          if (e.key === "Escape") setEditingId(null);
+                        }}
                         className="flex-1 bg-white dark:bg-[#060913] border border-blue-500 rounded px-1.5 py-0.5 text-xs"
                         autoFocus
                       />
@@ -220,30 +218,62 @@ export function Sidebar({
                         <Check className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  ) : (
-                    <>
-                      <span className="truncate flex-1">{conv.title}</span>
-                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
+                  ) : confirmDeleteId === conv.id ? (
+                    <div className="flex items-center justify-between gap-1.5 flex-1 px-1">
+                      <span className="text-[11px] text-rose-400 truncate">Delete chat?</span>
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={async () => {
+                            await onDeleteConversation(conv.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-medium"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 rounded border border-slate-600 text-[10px]"
+                        >
+                          No
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectConversation(conv.id);
+                          onSelectTab("chat");
+                          onCloseMobile();
+                        }}
+                        className="truncate flex-1 text-left py-0.5 focus:outline-none focus-visible:underline"
+                      >
+                        {conv.title}
+                      </button>
+                      <div className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 flex items-center gap-0.5 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => {
                             setEditingId(conv.id);
                             setEditTitle(conv.title);
+                            setConfirmDeleteId(null);
                           }}
                           className="p-1 rounded hover:bg-slate-300/40 dark:hover:bg-slate-700"
                           title="Rename"
+                          aria-label={`Rename ${conv.title}`}
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteConversation(conv.id);
-                          }}
+                          onClick={() => setConfirmDeleteId(conv.id)}
                           className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
                           title="Delete"
+                          aria-label={`Delete ${conv.title}`}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

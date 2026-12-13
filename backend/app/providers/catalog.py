@@ -5,6 +5,26 @@ from __future__ import annotations
 from app.providers.base import ImageParameterSchema, ModelDescriptor
 
 
+CATALOG_LAST_VERIFIED = "2026-12-13"
+GEMINI_DOCS_SOURCE = "https://generativelanguage.googleapis.com/v1beta/models + https://ai.google.dev/gemini-api/docs"
+OPENAI_DOCS_SOURCE = "https://api.openai.com/v1/models + https://developers.openai.com/api/docs"
+HF_DOCS_SOURCE = "https://huggingface.co/api/models + https://huggingface.co/docs/inference-providers"
+
+
+def _with_provenance(
+    models: list[ModelDescriptor], source: str, default_methods: list[str] | None = None
+) -> list[ModelDescriptor]:
+    """Attach source and verification timestamp consistently across catalog models."""
+    for m in models:
+        if not m.metadata_source:
+            m.metadata_source = source
+        if not m.last_verified:
+            m.last_verified = CATALOG_LAST_VERIFIED
+        if not m.supported_methods and default_methods is not None:
+            m.supported_methods = list(default_methods)
+    return models
+
+
 GEMINI_STANDARD_RATIOS = [
     "1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"
 ]
@@ -45,7 +65,7 @@ def hf_dimensions_for(aspect_ratio: str | None, resolution: str | None) -> tuple
 
 
 def get_verified_gemini_models() -> list[ModelDescriptor]:
-    return [
+    return _with_provenance([
         # --- Free-Tier Available Text & Vision Chat Models ---
         ModelDescriptor(
             id="gemini-4-hydrogen",
@@ -115,7 +135,7 @@ def get_verified_gemini_models() -> list[ModelDescriptor]:
             display_name="Gemini 4 Carbon",
             description="Deepest reasoning model for complex architecture, debugging, and analysis.",
             billing_tier="paid_only",
-            paid_only_note="Not available on Gemini API Free Tier. Requires billing enabled.",
+            paid_only_note="Not available on Gemini API Free Tier ($4/1M input, $20/1M output tokens; Paid Tier billing required).",
             supports_text_chat=True,
             supports_streaming=True,
             supports_vision_input=True,
@@ -275,12 +295,13 @@ def get_verified_gemini_models() -> list[ModelDescriptor]:
                 pricing_note="Documented $30/1M image output tokens (~$0.03 per 1K image).",
                 estimated_usd_per_image={"1K": 0.03},
             ),
+            supported_methods=["generateContent", "countTokens", "batchGenerateContent"],
         ),
-    ]
+    ], GEMINI_DOCS_SOURCE, ["generateContent", "countTokens", "batchGenerateContent"])
 
 
 def get_verified_openai_models() -> list[ModelDescriptor]:
-    return [
+    return _with_provenance([
         # --- OpenAI Text & Vision Chat Models (Strictly Paid) ---
         ModelDescriptor(
             id="gpt-6.3-astra",
@@ -491,11 +512,11 @@ def get_verified_openai_models() -> list[ModelDescriptor]:
                 estimated_usd_per_image={"low": 0.015, "medium": 0.04, "high": 0.11, "xhigh": 0.18, "max": 0.25, "auto": 0.06},
             ),
         ),
-    ]
+    ], OPENAI_DOCS_SOURCE, ["responses", "chat.completions", "images.generate", "images.edit"])
 
 
 def get_verified_huggingface_models() -> list[ModelDescriptor]:
-    return [
+    return _with_provenance([
         # --- HF Warm Text-Generation Models (Text Only, No Vision, No Image Gen) ---
         ModelDescriptor(
             id="zai-org/GLM-5.3",
@@ -763,7 +784,7 @@ def get_verified_huggingface_models() -> list[ModelDescriptor]:
                 estimated_usd_per_image={"standard": 0.04, "high": 0.06},
             ),
         ),
-    ]
+    ], HF_DOCS_SOURCE, ["router.huggingface.co/inference-providers"])
 
 
 def estimate_image_generation_cost(

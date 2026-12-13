@@ -5,11 +5,14 @@ from __future__ import annotations
 import io
 from unittest.mock import AsyncMock, patch
 
+import httpx
+import openai
 import pytest
 from httpx import AsyncClient
 from PIL import Image
 
-from app.providers.base import GeneratedImageArtifact, KeyValidationResult
+from app.providers.base import GeneratedImageArtifact, KeyValidationResult, ProviderCallError
+from app.providers.compat_adapter import CompatibleProviderAdapter
 from app.providers.registry import provider_registry
 from app.services.intent_router import classify_and_route
 
@@ -152,3 +155,60 @@ async def test_image_schema_validation_paid_warning_gallery_and_deletion(client:
     assert usage.status_code == 200
     assert usage.json()["key_pool_summary"]["valid_keys"] == 1
     assert usage.json()["usage_breakdown"]["provider_reported"]["images"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_model_discovery_honesty_gallery_union_and_compat_streaming_errors(client: AsyncClient):
+    # HF validated key only reports one model in warm list -> other HF catalog models must NOT fake live_available=True
+    hf_adapter = provider_registry.get("huggingface")
+    with patch.object(
+        hf_adapter,
+        "validate_key",
+        new=AsyncMock(
+            return_value=KeyValidationResult(
+                status="valid",
+                detail="Verified HF token",
+                accessible_models=["black-forest-labs/FLUX.1-dev"],
+                account_group="hf_user:tester",
+            )
+        ),
+    ):
+        await client.post(
+            "/api/keys",
+            json={"provider": "huggingface", "label": "HF Key", "api_key": "hf_ValidTokenForTest1234567890", "priority": 1},
+        )
+
+    hf_mods = (await client.get("/api/models?provider=huggingface")).json()["models"]
+    by_id = {m["id"]: m for m in hf_mods}
+    assert by_id["black-forest-labs/FLUX.1-dev"]["live_available"] is True
+    assert by_id["zai-org/GLM-5.3"]["live_available"] is False
+    assert by_id["black-forest-labs/FLUX.1-dev"]["last_verified"] != ""
+    assert "huggingface.co" in by_id["black-forest-labs/FLUX.1-dev"]["metadata_source"]
+
+    # Mixed gallery union pagination check (2 uploaded items ordered cleanly across limit=1 offset=1)
+    png_buf = io.BytesIO()
+    Image.new("RGB", (32, 32), (50, 80, 120)).save(png_buf, format="PNG")
+    u1 = (await client.post("/api/images/upload", files={"file": ("a.png", png_buf.getvalue(), "image/png")}, data={"consent_acknowledged": "true"})).json()["image"]
+    u2 = (await client.post("/api/images/upload", files={"file": ("b.png", png_buf.getvalue(), "image/png")}, data={"consent_acknowledged": "true"})).json()["image"]
+    page1 = (await client.get("/api/images/gallery?kind=all&limit=1&offset=0")).json()
+    page2 = (await client.get("/api/images/gallery?kind=all&limit=1&offset=1")).json()
+    assert page1["total"] >= 2
+    assert page1["items"][0]["id"] != page2["items"][0]["id"]
+    assert {page1["items"][0]["id"], page2["items"][0]["id"]} >= {u1["id"], u2["id"]}
+
+    # Compat adapter maps streaming APIStatusError (401 / 429) to structured failover errors
+    compat = CompatibleProviderAdapter()
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+    resp_401 = httpx.Response(401, request=req)
+    err_401 = compat._map_compat_exception(
+        openai.APIStatusError("Unauthorized", response=resp_401, body=None)
+    )
+    assert isinstance(err_401, ProviderCallError)
+    assert err_401.key_status_update == "invalid"
+
+    resp_429 = httpx.Response(429, request=req)
+    err_429 = compat._map_compat_exception(
+        openai.APIStatusError("Rate limit", response=resp_429, body=None)
+    )
+    assert err_429.key_status_update == "rate_limited"
+    assert err_429.failover_eligible is True

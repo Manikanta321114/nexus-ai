@@ -67,6 +67,9 @@ export interface ModelDescriptor {
   parameter_schema: ImageParameterSchema | null;
   context_window: number | null;
   live_available: boolean | null;
+  supported_methods?: string[];
+  metadata_source?: string;
+  last_verified?: string;
 }
 
 export interface ApiKeyEntry {
@@ -175,6 +178,7 @@ export interface CostEstimate {
 export interface UsageDashboard {
   key_pool_summary: {
     total_keys: number;
+    disabled_keys?: number;
     valid_keys: number;
     invalid_keys: number;
     cooling_down_keys: number;

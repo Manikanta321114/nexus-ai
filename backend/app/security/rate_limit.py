@@ -18,11 +18,22 @@ class SlidingWindowRateLimiter:
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
         self._lock = asyncio.Lock()
 
+    def reset(self) -> None:
+        self._buckets.clear()
+
     async def check(self, key: str, limit_override: int | None = None) -> None:
         limit = limit_override or self.max_requests
         now = time.monotonic()
         cutoff = now - self.window_seconds
         async with self._lock:
+            now_prune_needed = len(self._buckets) > 512
+            if now_prune_needed:
+                stale_keys = [
+                    k for k, dq in self._buckets.items() if not dq or dq[-1] < cutoff
+                ]
+                for sk in stale_keys:
+                    del self._buckets[sk]
+
             q = self._buckets[key]
             while q and q[0] < cutoff:
                 q.popleft()

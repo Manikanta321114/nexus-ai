@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, settings as default_settings
@@ -20,7 +20,7 @@ from app.providers.base import ProviderCallError
 from app.providers.registry import provider_registry
 from app.security.auth import get_current_user
 from app.security.rate_limit import SlidingWindowRateLimiter, client_rate_key
-from app.security.sanitizer import redact_secrets
+from app.security.sanitizer import ensure_path_within_storage, redact_secrets
 from app.security.uploads import save_sanitized_upload
 from app.services.image_service import (
     STYLE_PRESETS,
@@ -287,48 +287,99 @@ async def get_gallery(
     items: list[dict[str, Any]] = []
     total = 0
 
-    if kind in ("all", "generated"):
+    if kind == "generated":
         g_count = await db.execute(
             select(func.count(GeneratedImage.id)).where(GeneratedImage.user_id == user.id)
         )
-        total += int(g_count.scalar() or 0)
+        total = int(g_count.scalar() or 0)
         g_res = await db.execute(
             select(GeneratedImage)
             .where(GeneratedImage.user_id == user.id)
             .order_by(GeneratedImage.created_at.desc())
-            .limit(safe_limit if kind == "generated" else safe_limit + safe_offset)
-            .offset(safe_offset if kind == "generated" else 0)
+            .limit(safe_limit)
+            .offset(safe_offset)
         )
-        items.extend([_serialize_generated(g) for g in g_res.scalars().all()])
-
-    if kind in ("all", "uploaded"):
+        items = [_serialize_generated(g) for g in g_res.scalars().all()]
+    elif kind == "uploaded":
         u_count = await db.execute(
             select(func.count(UploadedImage.id)).where(UploadedImage.user_id == user.id)
         )
-        total += int(u_count.scalar() or 0)
+        total = int(u_count.scalar() or 0)
         u_res = await db.execute(
             select(UploadedImage)
             .where(UploadedImage.user_id == user.id)
             .order_by(UploadedImage.created_at.desc())
-            .limit(safe_limit if kind == "uploaded" else safe_limit + safe_offset)
-            .offset(safe_offset if kind == "uploaded" else 0)
+            .limit(safe_limit)
+            .offset(safe_offset)
         )
-        items.extend([_serialize_uploaded(u) for u in u_res.scalars().all()])
+        items = [_serialize_uploaded(u) for u in u_res.scalars().all()]
+    elif kind == "all":
+        g_count = await db.execute(
+            select(func.count(GeneratedImage.id)).where(GeneratedImage.user_id == user.id)
+        )
+        u_count = await db.execute(
+            select(func.count(UploadedImage.id)).where(UploadedImage.user_id == user.id)
+        )
+        total = int(g_count.scalar() or 0) + int(u_count.scalar() or 0)
 
-    if kind == "all":
-        items.sort(key=lambda x: x["created_at"], reverse=True)
-        items = items[safe_offset : safe_offset + safe_limit]
+        combined = union_all(
+            select(GeneratedImage.id.label("id"), literal("generated").label("kind"), GeneratedImage.created_at.label("created_at")).where(GeneratedImage.user_id == user.id),
+            select(UploadedImage.id.label("id"), literal("uploaded").label("kind"), UploadedImage.created_at.label("created_at")).where(UploadedImage.user_id == user.id),
+        ).subquery()
+
+        page_rows = (
+            await db.execute(
+                select(combined.c.id, combined.c.kind)
+                .order_by(combined.c.created_at.desc())
+                .limit(safe_limit)
+                .offset(safe_offset)
+            )
+        ).all()
+
+        gen_ids = [r[0] for r in page_rows if r[1] == "generated"]
+        up_ids = [r[0] for r in page_rows if r[1] == "uploaded"]
+        gen_map = (
+            {
+                g.id: _serialize_generated(g)
+                for g in (await db.execute(select(GeneratedImage).where(GeneratedImage.id.in_(gen_ids)))).scalars().all()
+            }
+            if gen_ids
+            else {}
+        )
+        up_map = (
+            {
+                u.id: _serialize_uploaded(u)
+                for u in (await db.execute(select(UploadedImage).where(UploadedImage.id.in_(up_ids)))).scalars().all()
+            }
+            if up_ids
+            else {}
+        )
+        for row_id, row_kind in page_rows:
+            serialized = gen_map.get(row_id) if row_kind == "generated" else up_map.get(row_id)
+            if serialized is not None:
+                items.append(serialized)
+    else:
+        raise HTTPException(status_code=400, detail="kind must be 'all', 'generated', or 'uploaded'.")
 
     return {"items": items, "total": total, "limit": safe_limit, "offset": safe_offset}
+
+
+def _checked_storage_path(raw_path: str, cfg: Settings) -> Path:
+    try:
+        return ensure_path_within_storage(Path(raw_path), cfg.active_storage_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail="Access denied: file path outside storage directory.") from exc
 
 
 @router.get("/images/file/{kind}/{image_id}")
 async def serve_image_file(
     kind: str,
     image_id: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    cfg: Settings = getattr(request.app.state, "settings", default_settings)
     if kind in ("generated", "thumb_generated"):
         res = await db.execute(
             select(GeneratedImage).where(GeneratedImage.id == image_id, GeneratedImage.user_id == user.id)
@@ -336,7 +387,7 @@ async def serve_image_file(
         rec = res.scalar_one_or_none()
         if rec is None:
             raise HTTPException(status_code=404, detail="Generated image not found.")
-        path = Path(rec.thumb_path if kind == "thumb_generated" else rec.file_path)
+        path = _checked_storage_path(rec.thumb_path if kind == "thumb_generated" else rec.file_path, cfg)
         media = "image/webp" if kind == "thumb_generated" else rec.mime_type
     elif kind in ("uploaded", "thumb_uploaded"):
         res = await db.execute(
@@ -345,7 +396,7 @@ async def serve_image_file(
         rec = res.scalar_one_or_none()
         if rec is None:
             raise HTTPException(status_code=404, detail="Uploaded image not found.")
-        path = Path(rec.thumb_path if kind == "thumb_uploaded" else rec.file_path)
+        path = _checked_storage_path(rec.thumb_path if kind == "thumb_uploaded" else rec.file_path, cfg)
         media = "image/webp" if kind == "thumb_uploaded" else rec.mime_type
     else:
         raise HTTPException(status_code=400, detail="Invalid image file kind.")
@@ -367,16 +418,18 @@ async def serve_image_file(
 @router.get("/images/download/{image_id}")
 async def download_generated_image(
     image_id: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    cfg: Settings = getattr(request.app.state, "settings", default_settings)
     res = await db.execute(
         select(GeneratedImage).where(GeneratedImage.id == image_id, GeneratedImage.user_id == user.id)
     )
     rec = res.scalar_one_or_none()
     if rec is None:
         raise HTTPException(status_code=404, detail="Image not found.")
-    path = Path(rec.file_path)
+    path = _checked_storage_path(rec.file_path, cfg)
     if not path.exists():
         raise HTTPException(status_code=404, detail="Image file missing on disk.")
     ext = path.suffix or ".png"
@@ -392,9 +445,11 @@ async def download_generated_image(
 async def delete_image_item(
     kind: str,
     image_id: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    cfg: Settings = getattr(request.app.state, "settings", default_settings)
     if kind == "generated":
         res = await db.execute(
             select(GeneratedImage).where(GeneratedImage.id == image_id, GeneratedImage.user_id == user.id)
@@ -402,9 +457,11 @@ async def delete_image_item(
         rec = res.scalar_one_or_none()
         if rec is None:
             raise HTTPException(status_code=404, detail="Generated image not found.")
-        for p in (rec.file_path, rec.thumb_path):
-            if p and Path(p).exists():
-                Path(p).unlink(missing_ok=True)
+        for raw_p in (rec.file_path, rec.thumb_path):
+            if raw_p:
+                p = _checked_storage_path(raw_p, cfg)
+                if p.exists():
+                    p.unlink(missing_ok=True)
         await db.delete(rec)
         await db.commit()
         return {"deleted": True, "kind": kind, "id": image_id}
@@ -416,9 +473,11 @@ async def delete_image_item(
         rec = res.scalar_one_or_none()
         if rec is None:
             raise HTTPException(status_code=404, detail="Uploaded image not found.")
-        for p in (rec.file_path, rec.thumb_path):
-            if p and Path(p).exists():
-                Path(p).unlink(missing_ok=True)
+        for raw_p in (rec.file_path, rec.thumb_path):
+            if raw_p:
+                p = _checked_storage_path(raw_p, cfg)
+                if p.exists():
+                    p.unlink(missing_ok=True)
         await db.delete(rec)
         await db.commit()
         return {"deleted": True, "kind": kind, "id": image_id}
@@ -444,7 +503,7 @@ async def run_capability_test(
         q = await db.execute(
             select(ProviderApiKey)
             .where(ProviderApiKey.user_id == user.id, ProviderApiKey.provider == body.provider)
-            .order_by(ProviderApiKey.priority.asc())
+            .order_by(ProviderApiKey.is_enabled.desc(), ProviderApiKey.priority.asc())
         )
         rows = list(q.scalars().all())
         if not rows:
@@ -455,7 +514,16 @@ async def run_capability_test(
                 "detail": f"No API key configured for '{body.provider}'. Add a key first.",
                 "latency_ms": int((time.monotonic() - t0) * 1000),
             }
-        res = await validate_key_row(db, rows[0], cfg)
+        enabled_rows = [r for r in rows if r.is_enabled]
+        if not enabled_rows:
+            return {
+                "passed": False,
+                "test_type": "auth",
+                "status": "disabled",
+                "detail": f"All keys configured for '{body.provider}' are currently disabled. Enable a key in Settings.",
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            }
+        res = await validate_key_row(db, enabled_rows[0], cfg)
         return {
             "passed": res.status == "valid",
             "test_type": "auth",

@@ -73,16 +73,20 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
               </code>
             );
           },
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="text-blue-500 hover:text-blue-400 underline"
-            >
-              {children}
-            </a>
-          ),
+          a: ({ href, children }) => {
+            const safeHref = href && /^(https?:\/\/|\/|#)/i.test(href) ? href : undefined;
+            if (!safeHref) return <span>{children}</span>;
+            return (
+              <a
+                href={safeHref}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="text-blue-500 hover:text-blue-400 underline"
+              >
+                {children}
+              </a>
+            );
+          },
         }}
       >
         {content}

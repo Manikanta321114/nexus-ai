@@ -16,7 +16,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, streamChat } from "../api/client";
+import { ApiError, api, streamChat } from "../api/client";
 import { MarkdownRenderer } from "../components/chat/MarkdownRenderer";
 import type { ChatMessage, ModelDescriptor, ProviderDescriptor } from "../types/nexus";
 
@@ -77,7 +77,7 @@ export function ChatPage({
 
   // Reference upload attachment inside chat
   const [attachedImage, setAttachedImage] = useState<{ id: string; thumbUrl: string; name: string } | null>(null);
-  const [consentChecked, setConsentChecked] = useState(true);
+  const [consentChecked, setConsentChecked] = useState(false);
   const [uploadingRef, setUploadingRef] = useState(false);
 
   // Voice input via Web Speech API (future-ready fallback when unsupported)
@@ -89,6 +89,7 @@ export function ChatPage({
 
   const abortRef = useRef<AbortController | null>(null);
   const currentJobIdRef = useRef<string | null>(null);
+  const activeStreamConvRef = useRef<string | null>(activeConversationId);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -181,6 +182,12 @@ export function ChatPage({
     }
     abortRef.current?.abort();
     setIsSending(false);
+    const cid = activeStreamConvRef.current || activeConversationId;
+    if (cid) {
+      setTimeout(() => {
+        onConversationChange(cid).catch(() => undefined);
+      }, 250);
+    }
   };
 
   const sendMessage = async (
@@ -225,6 +232,7 @@ export function ChatPage({
     const controller = new AbortController();
     abortRef.current = controller;
     let resolvedConvId = activeConversationId;
+    activeStreamConvRef.current = activeConversationId;
 
     try {
       if (streamEnabled) {
@@ -242,6 +250,7 @@ export function ChatPage({
             onJob: (d) => {
               currentJobIdRef.current = d.job_id;
               resolvedConvId = d.conversation_id;
+              activeStreamConvRef.current = d.conversation_id;
             },
             onRouting: (r) => setStreamingRouting(r),
             onToken: (delta) => setStreamingText((prev) => prev + delta),
@@ -278,16 +287,37 @@ export function ChatPage({
           attached_image_id: useAttached,
           confirm_paid: Boolean(options?.confirmPaid),
         });
-        const cid = String(res.conversation_id || activeConversationId || "");
-        if (cid) await onConversationChange(cid);
+        if (res.action_required === "CONFIRM_PAID_IMAGE_GENERATION") {
+          const routing = (res.routing || {}) as { intent?: string; provider?: string; model?: string };
+          setPendingConfirm({
+            intent: routing.intent || "image_generation",
+            provider: routing.provider || selectedProvider,
+            model: routing.model || selectedModel,
+            prompt: promptText,
+            attached_image_id: useAttached || undefined,
+            message: String(res.message || "Paid API confirmation required."),
+          });
+        } else {
+          const cid = String(res.conversation_id || activeConversationId || "");
+          if (cid) await onConversationChange(cid);
+        }
       }
       if (!options?.confirmPaid) {
         setAttachedImage(null);
       }
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
-        const msg = err instanceof Error ? err.message : "Failed to send message.";
-        setErrorBanner({ code: "CHAT_ERROR", message: msg });
+        if (err instanceof ApiError) {
+          setErrorBanner({ code: err.errorCode, message: err.message, action: err.action });
+          if (err.action === "ADD_NEW_API_KEY") {
+            onOpenAddKeyModal(selectedProvider, err.message, () =>
+              sendMessage(promptText, { confirmPaid: options?.confirmPaid, attachedIdOverride: useAttached, modeOverride: useMode })
+            );
+          }
+        } else {
+          const msg = err instanceof Error ? err.message : "Failed to send message.";
+          setErrorBanner({ code: "CHAT_ERROR", message: msg });
+        }
       }
     } finally {
       setIsSending(false);

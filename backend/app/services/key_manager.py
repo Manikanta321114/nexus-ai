@@ -313,9 +313,20 @@ async def replace_or_update_key(
         if not fmt_ok:
             raise ValueError(fmt_msg)
         vault = get_vault(cfg)
+        new_fp = vault.fingerprint(cleaned)
+        dup_q = await db.execute(
+            select(ProviderApiKey).where(
+                ProviderApiKey.user_id == key_row.user_id,
+                ProviderApiKey.provider == key_row.provider,
+                ProviderApiKey.key_fingerprint == new_fp,
+                ProviderApiKey.id != key_row.id,
+            )
+        )
+        if dup_q.scalar_one_or_none() is not None:
+            raise ValueError("Another saved entry already stores this exact API key for this provider.")
         vault.store_key(key_row.id, cleaned)
         key_row.masked_key = mask_api_key(cleaned)
-        key_row.key_fingerprint = vault.fingerprint(cleaned)
+        key_row.key_fingerprint = new_fp
         key_row.source = "vault"
         key_row.status = "awaiting_validation"
         key_row.status_detail = "Key replaced; awaiting live validation."
@@ -398,6 +409,7 @@ async def get_eligible_keys(
     stats = {
         "total": len(all_keys),
         "enabled": 0,
+        "disabled": 0,
         "valid": 0,
         "awaiting_validation": 0,
         "invalid": 0,
@@ -409,14 +421,16 @@ async def get_eligible_keys(
     cooldowns: list[int] = []
 
     for k in all_keys:
-        if k.is_enabled:
-            stats["enabled"] += 1
+        if not k.is_enabled:
+            stats["disabled"] += 1
+            continue
+        stats["enabled"] += 1
         if k.status in stats:
             stats[k.status] += 1
         cd = _ensure_aware(k.cooldown_until)
         if k.status == "rate_limited" and cd and cd > now:
             cooldowns.append(max(1, int((cd - now).total_seconds())))
-        if k.is_enabled and k.status == "valid" and _is_key_eligible_for_model(k, model_id):
+        if k.status == "valid" and _is_key_eligible_for_model(k, model_id):
             eligible.append(k)
 
     if cooldowns:
@@ -473,6 +487,37 @@ async def _record_usage_event(
         key_row.local_image_count += image_count
         key_row.local_estimated_cost_usd = round(
             key_row.local_estimated_cost_usd + estimated_cost_usd, 6
+        )
+    await db.commit()
+
+
+async def propagate_account_level_exhaustion(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    provider: str,
+    account_group: str | None,
+    exclude_key_id: str,
+) -> None:
+    """Mark sibling keys belonging to the same organization/account exhausted when account quota is depleted."""
+    if not account_group:
+        return
+    sib_q = await db.execute(
+        select(ProviderApiKey).where(
+            ProviderApiKey.user_id == user_id,
+            ProviderApiKey.provider == provider,
+            ProviderApiKey.account_group == account_group,
+            ProviderApiKey.id != exclude_key_id,
+        )
+    )
+    siblings = list(sib_q.scalars().all())
+    if not siblings:
+        return
+    for sib in siblings:
+        sib.status = "quota_exhausted"
+        sib.status_detail = (
+            f"Shared account/organization quota exhausted ({account_group}). "
+            "Adding keys from the same account does not bypass account quota."
         )
     await db.commit()
 
@@ -607,21 +652,13 @@ async def execute_with_failover(
 
                 # Detect shared account/org exhaustion and mark sibling keys honestly
                 if exc.account_level_exhaustion and exc.key_status_update == "quota_exhausted" and key_row.account_group:
-                    sib_q = await db.execute(
-                        select(ProviderApiKey).where(
-                            ProviderApiKey.user_id == user_id,
-                            ProviderApiKey.provider == provider,
-                            ProviderApiKey.account_group == key_row.account_group,
-                            ProviderApiKey.id != key_row.id,
-                        )
+                    await propagate_account_level_exhaustion(
+                        db,
+                        user_id=user_id,
+                        provider=provider,
+                        account_group=key_row.account_group,
+                        exclude_key_id=key_row.id,
                     )
-                    for sib in sib_q.scalars().all():
-                        sib.status = "quota_exhausted"
-                        sib.status_detail = (
-                            f"Shared account/organization quota exhausted ({key_row.account_group}). "
-                            "Adding keys from the same account does not bypass account quota."
-                        )
-                    await db.commit()
 
             await refresh_provider_summary(db, provider, user_id)
 

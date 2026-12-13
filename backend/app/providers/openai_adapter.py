@@ -23,7 +23,7 @@ from app.providers.base import (
     StreamChunk,
 )
 from app.providers.catalog import OPENAI_ASPECT_TO_SIZE, get_verified_openai_models
-from app.security.sanitizer import redact_secrets
+from app.security.sanitizer import redact_secrets, validate_external_base_url
 
 
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
@@ -178,7 +178,7 @@ class OpenAIProviderAdapter(BaseProviderAdapter):
 
         headers = {"Authorization": f"Bearer {api_key.strip()}"}
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
                 resp = await client.get(OPENAI_MODELS_URL, headers=headers)
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
             return KeyValidationResult(
@@ -360,8 +360,9 @@ class OpenAIProviderAdapter(BaseProviderAdapter):
             if b64:
                 raw = base64.b64decode(b64)
             elif getattr(item, "url", None):
-                async with httpx.AsyncClient(timeout=30.0) as http:
-                    r = await http.get(item.url)
+                safe_img_url = validate_external_base_url(str(item.url), allow_private=False)
+                async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as http:
+                    r = await http.get(safe_img_url)
                     r.raise_for_status()
                     raw = r.content
             else:

@@ -18,9 +18,20 @@ from app.security.auth import (
     verify_password,
     verify_session_token,
 )
+from app.security.rate_limit import SlidingWindowRateLimiter, client_rate_key
 
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+auth_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60)
+
+
+def _should_use_secure_cookie(request: Request, cfg: Settings) -> bool:
+    if cfg.nexus_cookie_secure == "true":
+        return True
+    if cfg.nexus_cookie_secure == "false":
+        return False
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
 
 
 class AuthCredentialsRequest(BaseModel):
@@ -66,6 +77,7 @@ async def auth_setup(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    await auth_limiter.check(client_rate_key(request, "auth_setup"), limit_override=6)
     cfg: Settings = getattr(request.app.state, "settings", default_settings)
     result = await db.execute(select(User).where(User.id == DEFAULT_USER_ID))
     user = result.scalar_one_or_none()
@@ -87,7 +99,7 @@ async def auth_setup(
         value=token,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_should_use_secure_cookie(request, cfg),
         max_age=60 * 60 * 24 * 7,
     )
     return {"authenticated": True, "username": user.username}
@@ -100,6 +112,7 @@ async def auth_login(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    await auth_limiter.check(client_rate_key(request, "auth_login"))
     cfg: Settings = getattr(request.app.state, "settings", default_settings)
     result = await db.execute(select(User).where(User.username == body.username.strip()))
     user = result.scalar_one_or_none()
@@ -114,7 +127,7 @@ async def auth_login(
         value=token,
         httponly=True,
         samesite="lax",
-        secure=request.url.scheme == "https",
+        secure=_should_use_secure_cookie(request, cfg),
         max_age=60 * 60 * 24 * 7,
     )
     return {"authenticated": True, "username": user.username}

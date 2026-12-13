@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,6 +27,8 @@ from app.security.sanitizer import redact_secrets
 
 
 HF_WHOAMI_URL = "https://huggingface.co/api/whoami-v2"
+_HF_WARM_CACHE: dict[str, Any] = {"ts": 0.0, "warm_ids": [], "details": {}}
+_HF_CACHE_TTL_SECONDS = 600.0
 
 
 class HuggingFaceProviderAdapter(BaseProviderAdapter):
@@ -113,28 +116,63 @@ class HuggingFaceProviderAdapter(BaseProviderAdapter):
                     account_group=account_group,
                 )
 
-        # Fetch warm model IDs from public Hub endpoint
-        warm_ids: list[str] = []
+        # Fetch warm model IDs concurrently across catalog + trending tags (with cached safe fallback)
+        warm_ids: set[str] = set()
+        model_details: dict[str, dict[str, Any]] = {}
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                for tag in ("text-generation", "image-text-to-text", "text-to-image", "image-to-image"):
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                catalog_ids = [m.id for m in self.catalog_models()]
+
+                async def _probe_model(mid: str) -> None:
+                    r = await client.get(
+                        f"https://huggingface.co/api/models/{mid}",
+                        params={"expand[]": ["inference", "pipeline_tag", "gated"]},
+                    )
+                    if r.status_code == 200:
+                        d = r.json()
+                        if d.get("inference") == "warm":
+                            warm_ids.add(mid)
+                        model_details[mid] = {
+                            "inference": d.get("inference"),
+                            "pipeline_tag": d.get("pipeline_tag"),
+                            "gated": d.get("gated"),
+                        }
+
+                async def _probe_tag(tag: str) -> None:
                     r = await client.get(
                         "https://huggingface.co/api/models",
                         params={"inference": "warm", "pipeline_tag": tag, "sort": "trendingScore", "direction": "-1", "limit": "10"},
                     )
                     if r.status_code == 200:
-                        warm_ids.extend([m["id"] for m in r.json() if m.get("id")])
+                        for item in r.json():
+                            if item.get("id"):
+                                warm_ids.add(str(item["id"]))
+
+                await asyncio.gather(
+                    *(_probe_model(mid) for mid in catalog_ids),
+                    *(_probe_tag(tag) for tag in ("text-generation", "image-text-to-text", "text-to-image", "image-to-image")),
+                    return_exceptions=True,
+                )
+            if warm_ids:
+                _HF_WARM_CACHE["ts"] = time.monotonic()
+                _HF_WARM_CACHE["warm_ids"] = sorted(warm_ids)
+                _HF_WARM_CACHE["details"] = model_details
         except Exception:
             pass
 
+        if not warm_ids and (time.monotonic() - float(_HF_WARM_CACHE["ts"])) < _HF_CACHE_TTL_SECONDS:
+            warm_ids = set(_HF_WARM_CACHE["warm_ids"])
+            model_details = dict(_HF_WARM_CACHE["details"])
+
         return KeyValidationResult(
             status="valid",
-            detail=f"Token verified for Hugging Face account '{username}'. Note: Inference Providers require active credits or PRO ($2/mo).",
-            accessible_models=sorted(set(warm_ids)),
+            detail=f"Token verified for Hugging Face account '{username}'. Verified {len(warm_ids)} warm Inference Provider models (credits or PRO required).",
+            accessible_models=sorted(warm_ids),
             account_group=account_group,
             official_quota_info={
                 "official_quota_exposed": False,
                 "account": username,
+                "model_details": model_details,
                 "note": "Check exact credit balance at huggingface.co/settings/billing. Unfunded free accounts receive 402 Payment Required on inference calls.",
             },
         )
@@ -245,6 +283,8 @@ class HuggingFaceProviderAdapter(BaseProviderAdapter):
             )
         except Exception as exc:
             raise self._map_exception(exc) from exc
+        finally:
+            await client.close()
 
         text = resp.choices[0].message.content or "" if resp.choices else ""
         usage = getattr(resp, "usage", None)
@@ -298,6 +338,8 @@ class HuggingFaceProviderAdapter(BaseProviderAdapter):
             )
         except Exception as exc:
             raise self._map_exception(exc) from exc
+        finally:
+            await client.close()
 
     async def generate_image(
         self,
@@ -336,6 +378,8 @@ class HuggingFaceProviderAdapter(BaseProviderAdapter):
             pil_img = await client.text_to_image(**kwargs)
         except Exception as exc:
             raise self._map_exception(exc, after_image_dispatch=True) from exc
+        finally:
+            await client.close()
 
         buf = io.BytesIO()
         pil_img.save(buf, format="PNG")
@@ -376,6 +420,8 @@ class HuggingFaceProviderAdapter(BaseProviderAdapter):
             pil_img = await client.image_to_image(**kwargs)
         except Exception as exc:
             raise self._map_exception(exc, after_image_dispatch=True) from exc
+        finally:
+            await client.close()
 
         buf = io.BytesIO()
         pil_img.save(buf, format="PNG")

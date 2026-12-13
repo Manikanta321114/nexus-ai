@@ -16,6 +16,8 @@ ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_FORMATS = {"PNG", "JPEG", "WEBP"}
 MAX_DIMENSION = 4096
 THUMB_SIZE = (384, 384)
+# Cap decoded pixel count (~40MP) to prevent decompression bombs on 8 GB laptops
+Image.MAX_IMAGE_PIXELS = 40_000_000
 
 
 @dataclass

@@ -13,15 +13,20 @@ export function GalleryPage({ refreshSignal, onUseInStudio }: GalleryPageProps) 
   const [items, setItems] = useState<GalleryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<GalleryItem | null>(null);
 
   const loadPage = useCallback(
     async (offset = 0, append = false) => {
       setLoading(true);
+      setErrorText(null);
       try {
         const res = await api.getGallery(filter, 24, offset);
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : "Failed to load gallery items.");
       } finally {
         setLoading(false);
       }
@@ -34,10 +39,15 @@ export function GalleryPage({ refreshSignal, onUseInStudio }: GalleryPageProps) 
   }, [loadPage, refreshSignal]);
 
   const handleDelete = async (item: GalleryItem) => {
-    await api.deleteImage(item.kind, item.id);
-    setItems((prev) => prev.filter((x) => x.id !== item.id));
-    setTotal((t) => Math.max(0, t - 1));
-    if (lightbox?.id === item.id) setLightbox(null);
+    try {
+      await api.deleteImage(item.kind, item.id);
+      setItems((prev) => prev.filter((x) => x.id !== item.id));
+      setTotal((t) => Math.max(0, t - 1));
+      setConfirmDeleteId(null);
+      if (lightbox?.id === item.id) setLightbox(null);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : "Failed to delete image.");
+    }
   };
 
   return (
@@ -70,6 +80,12 @@ export function GalleryPage({ refreshSignal, onUseInStudio }: GalleryPageProps) 
             ))}
           </div>
         </div>
+
+        {errorText && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+            {errorText}
+          </div>
+        )}
 
         {loading && items.length === 0 ? (
           <div className="py-20 flex justify-center">
@@ -115,14 +131,34 @@ export function GalleryPage({ refreshSignal, onUseInStudio }: GalleryPageProps) 
                         <Download className="w-3.5 h-3.5" />
                       </a>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(item)}
-                      className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteId === item.id ? (
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item)}
+                          className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px]"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-1.5 py-0.5 rounded border border-slate-600 text-[10px]"
+                        >
+                          No
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(item.id)}
+                        className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                        title="Delete"
+                        aria-label="Delete image"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -194,14 +230,33 @@ export function GalleryPage({ refreshSignal, onUseInStudio }: GalleryPageProps) 
                     Download
                   </a>
                 )}
-                <button
-                  type="button"
-                  onClick={() => handleDelete(lightbox)}
-                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 inline-flex items-center gap-1.5"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete
-                </button>
+                {confirmDeleteId === lightbox.id ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(lightbox)}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-medium"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-600"
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(lightbox.id)}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30 inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                )}
               </div>
             </div>
           </div>

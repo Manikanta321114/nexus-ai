@@ -162,9 +162,10 @@ class GeminiProviderAdapter(BaseProviderAdapter):
 
         headers = {"x-goog-api-key": api_key.strip()}
         models: list[str] = []
+        model_details: dict[str, dict[str, Any]] = {}
         page_token: str | None = None
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
                 for _ in range(5):
                     params: dict[str, str] = {"pageSize": "100"}
                     if page_token:
@@ -181,11 +182,18 @@ class GeminiProviderAdapter(BaseProviderAdapter):
                             },
                         )
                     data = resp.json()
-                    models.extend(
-                        str(m.get("name", "")).removeprefix("models/")
-                        for m in data.get("models", [])
-                        if m.get("name")
-                    )
+                    for m in data.get("models", []):
+                        raw_name = str(m.get("name", ""))
+                        if not raw_name:
+                            continue
+                        mid = raw_name.removeprefix("models/")
+                        if mid not in model_details:
+                            models.append(mid)
+                        model_details[mid] = {
+                            "methods": list(m.get("supportedGenerationMethods") or []),
+                            "input_token_limit": m.get("inputTokenLimit"),
+                            "output_token_limit": m.get("outputTokenLimit"),
+                        }
                     page_token = data.get("nextPageToken")
                     if not page_token:
                         break
@@ -201,6 +209,7 @@ class GeminiProviderAdapter(BaseProviderAdapter):
             accessible_models=models,
             official_quota_info={
                 "official_quota_exposed": False,
+                "model_details": model_details,
                 "note": "Gemini API does not expose remaining RPM/RPD or billing tier balance via REST headers; check Google AI Studio Rate Limits.",
             },
         )
@@ -281,6 +290,8 @@ class GeminiProviderAdapter(BaseProviderAdapter):
             )
         except Exception as exc:
             raise self._map_sdk_exception(exc) from exc
+        finally:
+            await client.aio.aclose()
 
         text = getattr(resp, "text", None) or ""
         candidates = getattr(resp, "candidates", None) or []
@@ -360,6 +371,8 @@ class GeminiProviderAdapter(BaseProviderAdapter):
             )
         except Exception as exc:
             raise self._map_sdk_exception(exc) from exc
+        finally:
+            await client.aio.aclose()
 
     async def _run_image_request(
         self,
@@ -411,6 +424,8 @@ class GeminiProviderAdapter(BaseProviderAdapter):
             )
         except Exception as exc:
             raise self._map_sdk_exception(exc, after_image_dispatch=True) from exc
+        finally:
+            await client.aio.aclose()
 
         candidates = getattr(resp, "candidates", None) or []
         if not candidates:

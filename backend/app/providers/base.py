@@ -67,6 +67,9 @@ class ModelDescriptor:
     parameter_schema: ImageParameterSchema | None = None
     context_window: int | None = None
     live_available: bool | None = None
+    supported_methods: list[str] = field(default_factory=list)
+    metadata_source: str = ""
+    last_verified: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

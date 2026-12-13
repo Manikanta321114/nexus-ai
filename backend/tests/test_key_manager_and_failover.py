@@ -11,7 +11,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.config import Settings
-from app.providers.base import ChatResult, GeneratedImageArtifact, KeyValidationResult, ProviderCallError
+from app.providers.base import ChatResult, GeneratedImageArtifact, KeyValidationResult, ProviderCallError, StreamChunk
 from app.providers.registry import provider_registry
 from app.security.vault import get_vault
 
@@ -65,10 +65,17 @@ async def test_multi_key_lifecycle_and_zero_secret_leak(
         k2 = r2.json()["key"]
         assert k2["status"] == "valid"
 
-    # 4. Disable one key
+    # 4. Disable one key -> disabled key must NOT count as valid_keys in Usage Dashboard
     dis = await client.patch(f"/api/keys/{k1['id']}", json={"is_enabled": False})
     assert dis.status_code == 200
     assert dis.json()["key"]["is_enabled"] is False
+    usage_disabled = await client.get("/api/usage")
+    assert usage_disabled.json()["key_pool_summary"]["valid_keys"] == 1
+    assert usage_disabled.json()["key_pool_summary"]["disabled_keys"] == 1
+
+    # Duplicate fingerprint guard on PATCH replace
+    dup_replace = await client.patch(f"/api/keys/{k2['id']}", json={"api_key": gemini_secret_1})
+    assert dup_replace.status_code == 400
 
     # 5. Delete one key -> verify deleted from both SQLite and Fernet vault
     vault = get_vault(isolated_settings)
@@ -290,3 +297,73 @@ async def test_image_timeout_does_not_duplicate_and_same_org_exhaustion_propagat
     keys_after = {k["id"]: k for k in (await client.get("/api/keys?provider=openai")).json()["keys"]}
     assert keys_after[k1["id"]]["status"] == "quota_exhausted"
     assert keys_after[k2["id"]]["status"] == "quota_exhausted"
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_failover_and_sibling_exhaustion_propagation(client: AsyncClient):
+    k1 = "AIzaSyStreamPrimaryKey1111111111111111"
+    k2 = "AIzaSyStreamBackupKey22222222222222222"
+    adapter = provider_registry.get("gemini")
+
+    with patch.object(
+        adapter,
+        "validate_key",
+        new=AsyncMock(
+            return_value=KeyValidationResult(
+                status="valid",
+                detail="Valid",
+                accessible_models=["gemini-4-hydrogen"],
+                account_group="gemini_proj_shared",
+            )
+        ),
+    ):
+        a1 = (await client.post("/api/keys", json={"provider": "gemini", "label": "Stream 1", "api_key": k1, "priority": 1})).json()["key"]
+        a2 = (await client.post("/api/keys", json={"provider": "gemini", "label": "Stream 2", "api_key": k2, "priority": 2})).json()["key"]
+
+    async def stream_failover(api_key: str, model_id: str, messages, **kwargs):
+        if api_key == k1:
+            raise ProviderCallError(
+                "RATE_LIMITED",
+                "Rate limited before first byte",
+                http_status=429,
+                failover_eligible=True,
+                retry_after_seconds=30,
+                key_status_update="rate_limited",
+            )
+        yield StreamChunk(delta_text="Hello ")
+        yield StreamChunk(delta_text="stream!", done=True, input_tokens=10, output_tokens=2, usage_source="provider_reported")
+
+    with patch.object(adapter, "chat_stream", side_effect=stream_failover):
+        res = await client.post(
+            "/api/chat/stream",
+            json={"message": "Say hello stream", "provider": "gemini", "model": "gemini-4-hydrogen", "mode": "chat"},
+        )
+        assert res.status_code == 200
+        assert "Hello " in res.text
+        assert "stream!" in res.text
+        assert "event: done" in res.text
+
+    # Now exhaust a2 with account_level_exhaustion=True -> must also exhaust sibling with matching account_group
+    async def stream_exhaust(*args, **kwargs):
+        if False:
+            yield StreamChunk()
+        raise ProviderCallError(
+            "QUOTA_EXHAUSTED",
+            "Project billing quota exhausted.",
+            http_status=429,
+            failover_eligible=True,
+            key_status_update="quota_exhausted",
+            account_level_exhaustion=True,
+        )
+
+    with patch.object(adapter, "chat_stream", side_effect=stream_exhaust):
+        res_ex = await client.post(
+            "/api/chat/stream",
+            json={"message": "Exhaust org in stream", "provider": "gemini", "model": "gemini-4-hydrogen", "mode": "chat"},
+        )
+        assert res_ex.status_code == 200
+        assert "event: error" in res_ex.text
+
+    after = {k["id"]: k for k in (await client.get("/api/keys?provider=gemini")).json()["keys"]}
+    assert after[a1["id"]]["status"] == "quota_exhausted"
+    assert after[a2["id"]]["status"] == "quota_exhausted"

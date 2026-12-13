@@ -36,6 +36,7 @@ async def build_usage_dashboard(db: AsyncSession, user_id: str) -> dict[str, Any
     now = _utcnow()
 
     total_keys = len(keys)
+    disabled_keys = 0
     valid_keys = 0
     invalid_keys = 0
     cooling_down_keys = 0
@@ -49,7 +50,9 @@ async def build_usage_dashboard(db: AsyncSession, user_id: str) -> dict[str, Any
         if cd is not None and cd.tzinfo is None:
             cd = cd.replace(tzinfo=timezone.utc)
         is_cooling = k.status == "rate_limited" and cd is not None and cd > now
-        if k.status == "valid" or (k.status == "rate_limited" and not is_cooling):
+        if not k.is_enabled:
+            disabled_keys += 1
+        elif k.status == "valid" or (k.status == "rate_limited" and not is_cooling):
             valid_keys += 1
         elif k.status == "invalid":
             invalid_keys += 1
@@ -167,6 +170,7 @@ async def build_usage_dashboard(db: AsyncSession, user_id: str) -> dict[str, Any
     return {
         "key_pool_summary": {
             "total_keys": total_keys,
+            "disabled_keys": disabled_keys,
             "valid_keys": valid_keys,
             "invalid_keys": invalid_keys,
             "cooling_down_keys": cooling_down_keys,

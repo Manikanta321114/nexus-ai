@@ -185,19 +185,24 @@ class EncryptedKeyVault:
             return key_id in store
 
 
-# Shared singleton initialized lazily or by app lifespan
-_vault_instance: EncryptedKeyVault | None = None
+# Thread-safe cache of EncryptedKeyVault singletons keyed by storage root & master-key fingerprint
+_vault_cache_lock = RLock()
+_vault_instances: dict[tuple[str, str], EncryptedKeyVault] = {}
 
 
 def get_vault(app_settings: Settings | None = None) -> EncryptedKeyVault:
-    global _vault_instance
-    if app_settings is not None:
-        return EncryptedKeyVault(app_settings)
-    if _vault_instance is None:
-        _vault_instance = EncryptedKeyVault(default_settings)
-    return _vault_instance
+    cfg = app_settings or default_settings
+    env_key = cfg.nexus_master_key.strip()
+    env_fp = hashlib.sha256(env_key.encode("utf-8")).hexdigest()[:16] if env_key else ""
+    cache_key = (str(cfg.active_storage_dir.resolve()), env_fp)
+    with _vault_cache_lock:
+        inst = _vault_instances.get(cache_key)
+        if inst is None:
+            inst = EncryptedKeyVault(cfg)
+            _vault_instances[cache_key] = inst
+        return inst
 
 
 def reset_vault_cache() -> None:
-    global _vault_instance
-    _vault_instance = None
+    with _vault_cache_lock:
+        _vault_instances.clear()

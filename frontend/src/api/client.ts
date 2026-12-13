@@ -275,36 +275,56 @@ export async function streamChat(
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
+  const dispatchBlock = (rawBlock: string) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split("\n")) {
+      if (line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        eventName = (line.startsWith("event: ") ? line.slice(7) : line.slice(6)).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.startsWith("data: ") ? line.slice(6) : line.slice(5));
+      }
+    }
+    const dataStr = dataLines.join("\n").trim();
+    if (!dataStr) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataStr) as Record<string, unknown>;
+    } catch {
+      handlers.onError?.({
+        error_code: "STREAM_PARSE_ERROR",
+        message: "Received an unexpected malformed event frame from stream.",
+      });
+      return;
+    }
+    if (eventName === "job") handlers.onJob?.(parsed as Parameters<NonNullable<StreamHandlers["onJob"]>>[0]);
+    else if (eventName === "routing") handlers.onRouting?.(parsed as Parameters<NonNullable<StreamHandlers["onRouting"]>>[0]);
+    else if (eventName === "token") handlers.onToken?.(String(parsed.delta || ""));
+    else if (eventName === "image") handlers.onImage?.(parsed as Parameters<NonNullable<StreamHandlers["onImage"]>>[0]);
+    else if (eventName === "confirm_paid_image") handlers.onConfirmPaidImage?.(parsed as Parameters<NonNullable<StreamHandlers["onConfirmPaidImage"]>>[0]);
+    else if (eventName === "usage") handlers.onUsage?.(parsed);
+    else if (eventName === "done") handlers.onDone?.(parsed as Parameters<NonNullable<StreamHandlers["onDone"]>>[0]);
+    else if (eventName === "error") handlers.onError?.(parsed as Parameters<NonNullable<StreamHandlers["onError"]>>[0]);
+  };
+
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
 
     let sepIdx = buffer.indexOf("\n\n");
     while (sepIdx !== -1) {
       const rawBlock = buffer.slice(0, sepIdx);
       buffer = buffer.slice(sepIdx + 2);
-      let eventName = "message";
-      let dataStr = "";
-      for (const line of rawBlock.split("\n")) {
-        if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataStr += line.slice(5).trim();
-        }
-      }
-      if (dataStr) {
-        const parsed = JSON.parse(dataStr);
-        if (eventName === "job") handlers.onJob?.(parsed);
-        else if (eventName === "routing") handlers.onRouting?.(parsed);
-        else if (eventName === "token") handlers.onToken?.(parsed.delta || "");
-        else if (eventName === "image") handlers.onImage?.(parsed);
-        else if (eventName === "confirm_paid_image") handlers.onConfirmPaidImage?.(parsed);
-        else if (eventName === "usage") handlers.onUsage?.(parsed);
-        else if (eventName === "done") handlers.onDone?.(parsed);
-        else if (eventName === "error") handlers.onError?.(parsed);
+      if (rawBlock.trim()) {
+        dispatchBlock(rawBlock);
       }
       sepIdx = buffer.indexOf("\n\n");
     }
+  }
+  const trailing = buffer + decoder.decode();
+  if (trailing.trim()) {
+    dispatchBlock(trailing);
   }
 }

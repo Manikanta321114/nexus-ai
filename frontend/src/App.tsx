@@ -34,6 +34,7 @@ const SettingsPage = lazy(() =>
 
 export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>("chat");
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -73,14 +74,19 @@ export function App() {
   }, []);
 
   const checkAuthAndBoot = useCallback(async () => {
+    setBootError(null);
     try {
       const st = await api.authStatus();
       setAuth(st);
       if (!st.auth_required || st.authenticated) {
         await loadWorkspaceData();
       }
-    } catch {
-      // Retry gracefully if backend is starting
+    } catch (err) {
+      setBootError(
+        err instanceof Error
+          ? err.message
+          : "Could not reach NEXUS AI backend server."
+      );
     }
   }, [loadWorkspaceData]);
 
@@ -115,6 +121,27 @@ export function App() {
     const res = await api.updateSettings({ theme: next });
     setSettings(res.settings);
   };
+
+  if (bootError && !auth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#060913] text-slate-200 p-4">
+        <div className="glass-panel max-w-md w-full rounded-2xl p-6 space-y-4 text-center">
+          <h1 className="text-lg font-bold text-rose-400">Backend Connection Unavailable</h1>
+          <p className="text-xs text-slate-400">{bootError}</p>
+          <p className="text-[11px] text-slate-500 font-mono">
+            Start FastAPI backend on http://127.0.0.1:8000 and retry.
+          </p>
+          <button
+            type="button"
+            onClick={checkAuthAndBoot}
+            className="nexus-gradient-btn px-4 py-2 rounded-xl text-xs font-semibold"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!auth) {
     return (

@@ -21,7 +21,7 @@ from app.providers.base import ProviderCallError
 from app.providers.registry import provider_registry
 from app.security.auth import get_current_user
 from app.security.rate_limit import SlidingWindowRateLimiter, client_rate_key
-from app.security.sanitizer import redact_secrets
+from app.security.sanitizer import ensure_path_within_storage, redact_secrets
 from app.services.intent_router import ModeOverride, classify_and_route
 from app.services.job_registry import job_registry
 from app.services.key_manager import execute_with_failover
@@ -196,6 +196,7 @@ async def _prepare_chat_context(
     db: AsyncSession,
     user: User,
     body: ChatRequest,
+    app_settings: Settings,
 ) -> tuple[Conversation, UserSettings, list[dict[str, Any]], tuple[bytes, str] | None]:
     settings_res = await db.execute(select(UserSettings).where(UserSettings.user_id == user.id))
     user_settings = settings_res.scalar_one_or_none()
@@ -235,7 +236,10 @@ async def _prepare_chat_context(
         up_img = img_res.scalar_one_or_none()
         if up_img is None:
             raise HTTPException(status_code=404, detail="Attached uploaded image not found.")
-        p = Path(up_img.file_path)
+        try:
+            p = ensure_path_within_storage(Path(up_img.file_path), app_settings.active_storage_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Access denied: attached file path outside storage boundary.") from exc
         if not p.exists():
             raise HTTPException(status_code=404, detail="Uploaded image file is missing from storage.")
         attached_data = (p.read_bytes(), up_img.mime_type)
@@ -263,7 +267,7 @@ async def chat_sync(
 ) -> dict[str, Any]:
     await chat_limiter.check(client_rate_key(request, "chat"))
     cfg: Settings = getattr(request.app.state, "settings", default_settings)
-    conv, user_settings, history, attached_data = await _prepare_chat_context(db, user, body)
+    conv, user_settings, history, attached_data = await _prepare_chat_context(db, user, body, cfg)
 
     sel_provider = body.provider or conv.active_provider or user_settings.default_chat_provider
     sel_model = body.model or conv.active_model or user_settings.default_chat_model
@@ -410,7 +414,7 @@ async def chat_stream(
 ):
     await chat_limiter.check(client_rate_key(request, "chat_stream"))
     cfg: Settings = getattr(request.app.state, "settings", default_settings)
-    conv, user_settings, history, attached_data = await _prepare_chat_context(db, user, body)
+    conv, user_settings, history, attached_data = await _prepare_chat_context(db, user, body, cfg)
 
     sel_provider = body.provider or conv.active_provider or user_settings.default_chat_provider
     sel_model = body.model or conv.active_model or user_settings.default_chat_model
@@ -548,44 +552,13 @@ async def chat_stream(
             await db.commit()
 
             adapter = provider_registry.get(decision.provider)
-            chunks_collected: list[str] = []
 
-            async def _stream_runner(api_key: str, key_row):
-                nonlocal chunks_collected
-                chunks_collected = []
-                in_tok = 0
-                out_tok = 0
-                usage_source = "local_estimate"
-                async for ch in adapter.chat_stream(
-                    api_key,
-                    decision.model,
-                    history,
-                    system_prompt=decision.system_prompt,
-                    temperature=body.temperature,
-                    base_url=key_row.base_url,
-                    cancel_event=cancel_event,
-                ):
-                    if await request.is_disconnected():
-                        cancel_event.set()
-                        break
-                    if ch.delta_text:
-                        chunks_collected.append(ch.delta_text)
-                    if ch.done:
-                        in_tok = ch.input_tokens
-                        out_tok = ch.output_tokens
-                        usage_source = ch.usage_source
-                return "".join(chunks_collected), {
-                    "input_tokens": in_tok,
-                    "output_tokens": out_tok,
-                    "usage_source": usage_source,
-                }
-
-            # Stream chunks progressively while still enforcing failover if pre-stream fails
-            # To keep real-time UX and safe failover, try eligible keys cleanly:
+            # Stream chunks progressively while still enforcing pre-stream failover cleanly:
             from app.services.key_manager import (
                 _record_usage_event,
                 _raise_pool_exhausted_error,
                 get_eligible_keys,
+                propagate_account_level_exhaustion,
                 refresh_provider_summary,
                 resolve_raw_key,
             )
@@ -684,6 +657,14 @@ async def chat_stream(
                                 seconds=exc.retry_after_seconds or 15
                             )
                         await db.commit()
+                        if exc.account_level_exhaustion and exc.key_status_update == "quota_exhausted" and key_row.account_group:
+                            await propagate_account_level_exhaustion(
+                                db,
+                                user_id=user.id,
+                                provider=decision.provider,
+                                account_group=key_row.account_group,
+                                exclude_key_id=key_row.id,
+                            )
                         await refresh_provider_summary(db, decision.provider, user.id)
                     if emitted_any or not exc.failover_eligible:
                         raise exc

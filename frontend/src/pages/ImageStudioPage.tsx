@@ -84,6 +84,7 @@ export function ImageStudioPage({
   const [warningModalOpen, setWarningModalOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [results, setResults] = useState<GalleryItem[]>([]);
+  const [confirmDeleteResultId, setConfirmDeleteResultId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<{ code: string; message: string; action?: string } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -758,17 +759,44 @@ export function ImageStudioPage({
                               Download
                             </a>
                           )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.deleteImage("generated", item.id);
-                              setResults((prev) => prev.filter((r) => r.id !== item.id));
-                            }}
-                            className="inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete
-                          </button>
+                          {confirmDeleteResultId === item.id ? (
+                            <span className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await api.deleteImage("generated", item.id);
+                                    setResults((prev) => prev.filter((r) => r.id !== item.id));
+                                    setConfirmDeleteResultId(null);
+                                  } catch (err) {
+                                    setErrorMsg({
+                                      code: "DELETE_ERROR",
+                                      message: err instanceof Error ? err.message : "Failed to delete result.",
+                                    });
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px]"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteResultId(null)}
+                                className="px-2 py-0.5 rounded border border-slate-600 text-[10px]"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteResultId(item.id)}
+                              className="inline-flex items-center gap-1 text-xs text-rose-400 hover:text-rose-300"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

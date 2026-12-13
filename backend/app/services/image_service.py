@@ -16,7 +16,7 @@ from app.models import GeneratedImage, UploadedImage, User, UserSettings
 from app.providers.base import GeneratedImageArtifact, ModelDescriptor, ProviderCallError
 from app.providers.catalog import estimate_image_generation_cost
 from app.providers.registry import provider_registry
-from app.security.sanitizer import redact_secrets
+from app.security.sanitizer import ensure_path_within_storage, redact_secrets
 from app.security.uploads import create_generated_thumbnail
 from app.services.key_manager import execute_with_failover
 
@@ -210,7 +210,7 @@ def build_cost_estimate_payload(
 
 
 async def _load_reference_uploads(
-    db: AsyncSession, user_id: str, upload_ids: list[str]
+    db: AsyncSession, user_id: str, upload_ids: list[str], app_settings: Settings
 ) -> list[tuple[UploadedImage, bytes]]:
     loaded: list[tuple[UploadedImage, bytes]] = []
     for uid in upload_ids:
@@ -220,7 +220,10 @@ async def _load_reference_uploads(
         up = res.scalar_one_or_none()
         if up is None:
             raise HTTPException(status_code=404, detail=f"Uploaded image '{uid}' not found.")
-        p = Path(up.file_path)
+        try:
+            p = ensure_path_within_storage(Path(up.file_path), app_settings.active_storage_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Access denied: upload path outside storage boundary.") from exc
         if not p.exists():
             raise HTTPException(status_code=404, detail=f"Uploaded image file for '{uid}' is missing.")
         loaded.append((up, p.read_bytes()))
@@ -360,7 +363,7 @@ async def execute_image_studio_operation(
             },
         )
 
-    loaded_refs = await _load_reference_uploads(db, user.id, ref_ids) if ref_ids else []
+    loaded_refs = await _load_reference_uploads(db, user.id, ref_ids, cfg) if ref_ids else []
     ref_pairs = [(b, u.mime_type) for u, b in loaded_refs]
     final_prompt = compose_styled_prompt(prompt, style_preset)
     adapter = provider_registry.get(provider)

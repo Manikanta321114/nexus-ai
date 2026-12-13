@@ -160,12 +160,22 @@ async def list_models(
     )
     valid_keys = list(keys_res.scalars().all())
     live_by_provider: dict[str, set[str]] = {}
+    gemini_methods_by_model: dict[str, list[str]] = {}
     for k in valid_keys:
         if k.accessible_models_json:
             try:
                 live_by_provider.setdefault(k.provider, set()).update(
                     json.loads(k.accessible_models_json)
                 )
+            except Exception:
+                pass
+        if k.provider == "gemini" and k.official_quota_info_json:
+            try:
+                qinfo = json.loads(k.official_quota_info_json)
+                mdetails = qinfo.get("model_details") or {}
+                for mid, info in mdetails.items():
+                    if isinstance(info, dict) and info.get("methods"):
+                        gemini_methods_by_model[mid] = list(info["methods"])
             except Exception:
                 pass
 
@@ -180,7 +190,12 @@ async def list_models(
         d = m.to_dict()
         p_live = live_by_provider.get(m.provider)
         if p_live is not None:
-            d["live_available"] = (m.id in p_live) if m.provider != "huggingface" else True
+            if m.provider == "gemini" and m.id in gemini_methods_by_model:
+                methods = gemini_methods_by_model[m.id]
+                d["supported_methods"] = methods
+                d["live_available"] = (m.id in p_live) and ("generateContent" in methods)
+            else:
+                d["live_available"] = m.id in p_live
         else:
             d["live_available"] = None
         models_out.append(d)
@@ -215,6 +230,9 @@ async def list_models(
                                 "parameter_schema": None,
                                 "context_window": None,
                                 "live_available": True,
+                                "supported_methods": ["chat.completions"],
+                                "metadata_source": f"{k.base_url or 'custom endpoint'}/models",
+                                "last_verified": k.last_validated_at.date().isoformat() if k.last_validated_at else "",
                             }
                         )
                 except Exception:

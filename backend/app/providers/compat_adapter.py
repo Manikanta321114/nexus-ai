@@ -78,7 +78,7 @@ class CompatibleProviderAdapter(BaseProviderAdapter):
             return KeyValidationResult(status="invalid", detail=exc.message)
 
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
                 resp = await client.get(
                     f"{safe_url}/models",
                     headers={"Authorization": f"Bearer {api_key.strip()}"},
@@ -112,6 +112,65 @@ class CompatibleProviderAdapter(BaseProviderAdapter):
             official_quota_info={"official_quota_exposed": False, "base_url": safe_url},
         )
 
+    def _map_compat_exception(self, exc: Exception) -> ProviderCallError:
+        if isinstance(exc, ProviderCallError):
+            return exc
+        if isinstance(exc, openai.APIStatusError):
+            if exc.status_code == 401:
+                return ProviderCallError(
+                    "AUTH_INVALID",
+                    "Custom provider rejected API key.",
+                    http_status=401,
+                    failover_eligible=True,
+                    key_status_update="invalid",
+                )
+            if exc.status_code == 402:
+                return ProviderCallError(
+                    "QUOTA_EXHAUSTED",
+                    "Custom provider credits exhausted (402).",
+                    http_status=402,
+                    failover_eligible=True,
+                    key_status_update="quota_exhausted",
+                )
+            if exc.status_code == 403:
+                return ProviderCallError(
+                    "PERMISSION_DENIED",
+                    "Custom provider denied access (403).",
+                    http_status=403,
+                    failover_eligible=True,
+                    key_status_update="permission_denied",
+                )
+            if exc.status_code == 429:
+                return ProviderCallError(
+                    "RATE_LIMITED",
+                    "Custom provider rate limited.",
+                    http_status=429,
+                    retryable=True,
+                    failover_eligible=True,
+                    retry_after_seconds=15,
+                    key_status_update="rate_limited",
+                )
+            return ProviderCallError(
+                "PROVIDER_ERROR",
+                redact_secrets(str(exc))[:240],
+                http_status=502,
+            )
+        if isinstance(exc, (openai.APITimeoutError, TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+            return ProviderCallError(
+                "TIMEOUT",
+                "Custom provider request timed out.",
+                http_status=504,
+                retryable=True,
+                failover_eligible=True,
+            )
+        return ProviderCallError(
+            "NETWORK_ERROR",
+            redact_secrets(str(exc))[:240],
+            http_status=502,
+            retryable=True,
+            failover_eligible=True,
+        )
+
     async def chat_complete(
         self,
         api_key: str,
@@ -129,16 +188,8 @@ class CompatibleProviderAdapter(BaseProviderAdapter):
         ]
         try:
             resp = await client.chat.completions.create(model=model_id, messages=payload, temperature=temperature)
-        except openai.APIStatusError as exc:
-            if exc.status_code == 401:
-                raise ProviderCallError("AUTH_INVALID", "Custom provider rejected API key.", http_status=401, failover_eligible=True, key_status_update="invalid") from exc
-            if exc.status_code == 402:
-                raise ProviderCallError("QUOTA_EXHAUSTED", "Custom provider credits exhausted (402).", http_status=402, failover_eligible=True, key_status_update="quota_exhausted") from exc
-            if exc.status_code == 429:
-                raise ProviderCallError("RATE_LIMITED", "Custom provider rate limited.", http_status=429, retryable=True, failover_eligible=True, retry_after_seconds=15, key_status_update="rate_limited") from exc
-            raise ProviderCallError("PROVIDER_ERROR", redact_secrets(str(exc))[:240], http_status=502) from exc
         except Exception as exc:
-            raise ProviderCallError("NETWORK_ERROR", redact_secrets(str(exc))[:240], http_status=502, retryable=True, failover_eligible=True) from exc
+            raise self._map_compat_exception(exc) from exc
         finally:
             await client.close()
 
@@ -180,6 +231,6 @@ class CompatibleProviderAdapter(BaseProviderAdapter):
                         yield StreamChunk(delta_text=delta)
             yield StreamChunk(done=True, usage_source="local_estimate")
         except Exception as exc:
-            raise ProviderCallError("PROVIDER_ERROR", redact_secrets(str(exc))[:240], http_status=502, retryable=True, failover_eligible=True) from exc
+            raise self._map_compat_exception(exc) from exc
         finally:
             await client.close()

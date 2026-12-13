@@ -6,6 +6,7 @@ import ipaddress
 import logging
 import re
 import socket
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -57,12 +58,29 @@ def install_log_redaction() -> None:
             logger.addFilter(filt)
 
 
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        return _is_disallowed_ip(ip_obj.ipv4_mapped)
+    return False
+
+
 def validate_external_base_url(url: str, allow_private: bool = False) -> str:
     """Validate an OpenAI-compatible base URL and block SSRF targets unless opted in."""
     cleaned = url.strip().rstrip("/")
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         raise ValueError("Base URL must be a valid http:// or https:// URL.")
+    if parsed.username or parsed.password:
+        raise ValueError("Base URL must not embed credentials or userinfo.")
     hostname = parsed.hostname
     if not hostname:
         raise ValueError("Base URL is missing a valid hostname.")
@@ -80,16 +98,18 @@ def validate_external_base_url(url: str, allow_private: bool = False) -> str:
         for info in addr_infos:
             ip_str = info[4][0].split("%")[0]
             ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_multicast
-                or ip_obj.is_reserved
-                or ip_obj.is_unspecified
-            ):
+            if _is_disallowed_ip(ip_obj):
                 raise ValueError(
                     f"Blocked non-public IP resolution ({ip_str}) for custom provider URL."
                 )
 
     return cleaned
+
+
+def ensure_path_within_storage(candidate_path: Path, storage_root: Path) -> Path:
+    """Verify a stored file path resolves strictly inside the configured storage directory."""
+    root = storage_root.resolve()
+    target = candidate_path.resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("Storage path escapes allowed storage directory.")
+    return target

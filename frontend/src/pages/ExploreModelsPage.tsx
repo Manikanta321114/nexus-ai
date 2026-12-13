@@ -154,12 +154,19 @@ export function ExploreModelsPage({ providers, models }: ExploreModelsPageProps)
                   <td className="p-3">{capIcon(m.supports_image_edit)}</td>
                   <td className="p-3 text-center font-mono">{m.max_reference_images || "—"}</td>
                   <td className="p-3 text-[11px]">
-                    {m.live_available === true ? (
-                      <span className="text-emerald-400">Accessible</span>
-                    ) : m.live_available === false ? (
-                      <span className="text-rose-400">Not in key list</span>
-                    ) : (
-                      <span className="text-slate-400">Awaiting key</span>
+                    <div>
+                      {m.live_available === true ? (
+                        <span className="text-emerald-400">Accessible</span>
+                      ) : m.live_available === false ? (
+                        <span className="text-rose-400">Not in key list</span>
+                      ) : (
+                        <span className="text-slate-400">Awaiting key</span>
+                      )}
+                    </div>
+                    {m.last_verified && (
+                      <div className="text-[10px] text-slate-500" title={m.metadata_source || ""}>
+                        Verified {m.last_verified}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -167,6 +174,9 @@ export function ExploreModelsPage({ providers, models }: ExploreModelsPageProps)
             </tbody>
           </table>
         </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Capabilities reflect verified provider API specs (`generateContent`, OpenAI Models/Images, HF Hub warm inference status) — never inferred across unrelated models.
+        </p>
       </div>
     </div>
   );

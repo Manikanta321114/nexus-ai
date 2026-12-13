@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     nexus_allow_private_compat_urls: bool = Field(
         default=False, alias="NEXUS_ALLOW_PRIVATE_COMPAT_URLS"
     )
+    nexus_cookie_secure: Literal["auto", "true", "false"] = Field(
+        default="auto", alias="NEXUS_COOKIE_SECURE"
+    )
 
     # Optional environment-seeded provider credentials (never returned to frontend)
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
