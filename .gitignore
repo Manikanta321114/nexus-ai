@@ -1,0 +1,60 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+.virtualenv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment & secret files (preserve .env.example templates only)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.vault
+.secrets.vault
+.master.dpapi
+*.dpapi
+*.pem
+*.key
+*.secret
+*NEXUS_MASTER_KEY*
+
+# SQLite databases & private local storage
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite
+*.sqlite3
+backend/storage/uploads/*
+backend/storage/generated/*
+backend/storage/thumbs/*
+!backend/storage/uploads/.gitkeep
+!backend/storage/generated/.gitkeep
+!backend/storage/thumbs/.gitkeep
+
+# Frontend dependencies, build outputs & caches
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+*.tsbuildinfo
+*.local
+*.log
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
