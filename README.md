@@ -4,6 +4,40 @@ NEXUS AI is a full-stack, cloud-backed AI workspace featuring multi-provider cha
 
 ---
 
+## Screenshots
+
+### Main AI Chat Interface
+Streaming multi-model chat with Markdown rendering, syntax-highlighted code blocks, intelligent intent routing, and persistent conversation history.
+
+![Main AI Chat Interface](docs/screenshots/chat-interface.png)
+
+### Image Generation Studio
+Schema-driven Image Studio exposing only verified parameters supported by the chosen model, paired with upfront paid-tier cost estimates and reference-image editing mode.
+
+![Image Generation Studio](docs/screenshots/image-studio.png)
+
+### Image Gallery
+Lazy-loaded WebP gallery separating generated artwork and EXIF-stripped reference uploads with user-controlled deletion.
+
+![Image Gallery](docs/screenshots/image-gallery.png)
+
+### Model Selection & Capabilities Matrix
+Interactive capability filter bar and verified matrix separating rate-limited Free Tier chat models from Paid/Credits-only reasoning, image-generation, and editing models.
+
+![Model Selection](docs/screenshots/model-selection.png)
+
+### Settings & API Key Manager
+Encrypted multi-key vault (Fernet + Windows DPAPI/Master-Key) supporting custom names, priority failover, live validation, and masked display without exposing secrets in SQLite or `localStorage`.
+
+![Settings & API Key Manager](docs/screenshots/settings-key-manager.png)
+
+### API Provider & Usage Dashboard
+Provider-aware key pool health summary distinguishing official provider-reported token telemetry from locally counted request and cost estimates.
+
+![API Provider Dashboard](docs/screenshots/api-provider-dashboard.png)
+
+---
+
 ## Core Features
 
 - **Multi-Provider Modular Architecture:** Google Gemini (`google-genai`), OpenAI (`openai`), Hugging Face Inference Providers (`huggingface_hub` via `router.huggingface.co`), and custom OpenAI-compatible endpoints (e.g., OpenRouter, Groq).
